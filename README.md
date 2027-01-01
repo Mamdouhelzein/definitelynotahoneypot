@@ -1,6 +1,6 @@
-# wrongkey
+# definitelynotahoneypot
 
-A very simple honeypot in Python. It pretends to be a Telnet login, always says
+It is a honeypot. A very simple one, in Python. It pretends to be a Telnet login, always says
 "wrong key", and writes down every key people try.
 
 One file, no dependencies, about 100 lines.
