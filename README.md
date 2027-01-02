@@ -1,73 +1,136 @@
 # definitelynotahoneypot
 
-It is a honeypot. A very simple one, in Python. It pretends to be a Telnet login, always says
-"wrong key", and writes down every key people try.
+It is a honeypot. It pretends to be a Linux Telnet login, never lets anyone in, and
+writes down every key people try. A second tool catches the quiet port scans that the
+login itself cannot see.
 
-One file, no dependencies, about 100 lines.
+Pure Python, no dependencies.
+
+![nmap shows "telnet?" before and "Linux telnetd" after](docs/nmap-before-after.png)
+
+*Output from real nmap 7.94SVN scans of an isolated lab machine, redrawn as a picture.
+Ports 21, 22 and 80 are genuine services; port 23 is the honeypot.*
+
+## The problem this project solves
+
+The first version printed a banner and a login prompt. It worked, but nmap gave it away:
+every real service got a name and version, and mine got a question mark.
+
+To find out why, I compared it with a genuine Telnet server:
+
+| | First version | Genuine Linux Telnet server | Now |
+|---|---|---|---|
+| First thing sent | The banner | Option negotiation | Option negotiation |
+| Password while typing | Visible | Hidden | Hidden |
+| Delay after a wrong password | Always 1.0 s | 2.0 to 2.6 s | Random, 1.8 to 3.0 s |
+| `nmap -sV` result | `telnet?` | varies by version | `Linux telnetd` |
+| Ordinary nmap SYN scan | Not noticed | Not noticed | Caught by `scanwatch.py` |
+
+nmap also ships a rule that recognises Cowrie, a well-known honeypot, from the first
+bytes it sends. Small protocol details matter.
+
+## What's inside
+
+| File | Job |
+|---|---|
+| `honeypot.py` | The fake login. Logs attempts, and labels scanner probes separately. |
+| `scanwatch.py` | Reads raw packets to detect port scans, including SYN scans. |
+| `report.py` | Summarises the logs: top passwords, IP addresses, activity by hour. |
+| `test_honeypot.py` | 21 tests. |
+
+## Try it
+
+Needs Python 3.11 or newer.
 
 ```
-$ nc 127.0.0.1 2323
+python3 honeypot.py            # terminal 1: only your machine can connect
+telnet 127.0.0.1 2323          # terminal 2: play the attacker
+python3 report.py              # see what was captured
+```
+
+What the attacker sees:
+
+```
 Ubuntu 22.04.4 LTS
-login: root
-Password: 123456
+ubuntu login: root
+Password:
 
 Login incorrect
+ubuntu login:
 ```
 
-What gets saved to `honeypot.jsonl`:
+What gets logged:
 
 ```json
-{"time": "2027-01-01T07:19:32+00:00", "event": "login", "ip": "127.0.0.1", "port": 45226, "username": "root", "password": "123456"}
+{"time": "2027-01-02T07:12:43+00:00", "event": "login", "ip": "127.0.0.1", "port": 40912, "username": "root", "password": "123456"}
 ```
 
-## Run it
+Plain `nc` works too, but the prompt takes 8 seconds to appear unless you press Enter,
+because the honeypot first waits for a Telnet reply.
+
+Other options:
 
 ```
-python3 honeypot.py                  # only your machine can connect
-python3 honeypot.py --host 0.0.0.0   # other machines can connect
-python3 -m unittest                  # run the tests
+python3 honeypot.py --host 0.0.0.0 --banner "Ubuntu 24.04 LTS" --hostname web01
+sudo python3 scanwatch.py      # Linux only
+python3 -m unittest            # run the tests
 ```
+
+Set `--banner` to match the machine's other services. An SSH server from one Ubuntu
+version beside a Telnet banner from another is a giveaway.
 
 ## How it works
 
-1. A visitor connects and sees a fake Ubuntu login.
-2. They type a username and password. There is no password check, so no guess can succeed.
-3. The attempt is saved as one line of JSON.
-4. After 3 tries they are disconnected.
+**The login.** On connection it sends the same four negotiation requests a classic Linux
+Telnet server sends, then waits. It takes over echoing, so usernames appear and passwords
+do not. There is no password check at all, so no guess can succeed.
 
-Nothing a visitor types is ever executed. Each visitor gets 30 seconds per answer,
-lines are capped at about 1 KB, and at most 100 visitors are served at once.
+**The scan watcher.** A SYN scan starts a connection and resets it before it completes, so
+the operating system never tells the honeypot. `scanwatch.py` reads the packets instead and
+raises two alerts:
 
-## What an attacker sees
+- `syn_scan`: a SYN followed by a reset, with no completed connection in between
+- `port_scan`: 15 or more different ports tried from one address within 10 seconds
 
-Results from real scans with nmap 7.94SVN:
+**Why two programs?** Reading raw packets needs root. Keeping it separate means the part
+that talks to attackers can run without it.
 
-| Scan | nmap reports | The honeypot logs |
-|---|---|---|
-| SYN scan, port 2323 | `open 3d-nfsd` (a guess from the port number) | nothing |
-| `-sV`, port 2323 | `3d-nfsd?` plus the banner and login prompt | nmap's probes, recorded as odd logins |
-| `-sV`, port 23 | `telnet?` | not checked |
+## Designed to be attacked
+
+- Nothing a visitor types is ever executed.
+- Lines, control codes, connections (100 in total, 10 per address) and waiting times are all capped.
+- Logs rotate at 10 MB with 9 backups, so they cannot fill the disk.
+- Log files are readable only by their owner, and are never committed to Git.
+- Input is escaped in the log and in the report, so a hostile "password" cannot forge a log
+  entry or send control codes to your terminal.
 
 ## Known limits
 
-- **SYN scans are invisible.** They never complete a connection, so the program never sees them.
-- **nmap does not confirm it as Telnet.** The honeypot skips the option negotiation real Telnet servers do.
-- **A careful human will spot it.** The password is visible while typing, and every login fails.
-- **Scanner probes are logged as logins**, for example the username `GET / HTTP/1.0`.
-- Visitors beyond the 100 limit are dropped without a log entry.
-
-## Next steps
-
-- [ ] Telnet negotiation and a hidden password prompt
-- [ ] Label scanner probes separately from real login attempts
-- [ ] Detect SYN scans at the packet level
-- [ ] Log analyzer: top passwords, top IPs, attacks per hour
+- **No real-world data yet.** It has only been tested in a lab, not on the internet.
+- **It is not undetectable.** Every login fails, and anyone can read this code.
+- **It imitates an older Telnet server.** Ubuntu 24.04's own one opens with slightly different bytes.
+- **Slow scans get past `port_scan`**, and source addresses in SYN packets can be forged, so an
+  alert is a clue and not proof.
+- **Harmless resets can trigger `syn_scan`**, for example a client that cancels a connection early.
+- `scanwatch.py` supports IPv4 only.
 
 ## Use it safely
 
-Only expose it on an isolated, disposable server that you own, with a provider that
-allows honeypots. Never run it exposed on a home, work or university network.
-Keep the log private: it holds IP addresses and sometimes real passwords.
+Only expose it on an isolated, disposable server that you own, with a provider that allows
+honeypots. Do not expose it from a home, work or university network. To receive traffic on
+port 23 without running the honeypot as root, start it with `--host 0.0.0.0` and forward the
+port:
+
+```
+sudo iptables -t nat -A PREROUTING -p tcp --dport 23 -j REDIRECT --to-ports 2323
+```
+
+Keep the logs private: they hold IP addresses and sometimes real passwords.
+
+## Next steps
+
+- [ ] Run it on a disposable server for a week and publish anonymised results
+- [ ] IPv6 support in the scan watcher
 
 ## License
 

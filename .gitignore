@@ -1,3 +1,4 @@
 # Captured data: contains IP addresses and sometimes real passwords
 *.jsonl
+*.jsonl.*
 __pycache__/
